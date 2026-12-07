@@ -77,7 +77,7 @@
 </head>
 <body class="text-slate-800 antialiased">
 
-  <!-- Notificación Toast Flotante (reemplazo elegante de alert) -->
+  <!-- Notificación Toast Flotante -->
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
   <!-- Header Ejecutivo -->
@@ -333,7 +333,7 @@
       <div class="p-5 border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <div class="flex items-center gap-2.5">
-            <h2 class="text-base font-bold text-slate-900">Base de Datos Consolidada (1ra Compra & Cruce)</h2>
+            <h2 class="text-base font-bold text-slate-900">Base de Datos Consolidada (1ra Compra &amp; Cruce)</h2>
             <span id="filtered-count-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-100 text-red-800">
               0 registros
             </span>
@@ -478,11 +478,11 @@
 
   <!-- Modal de Configuración de Google Sheets y Carga Manual (Fallback) -->
   <div id="config-modal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
+    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden">
       <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
         <div class="flex items-center gap-2.5">
           <i data-lucide="database" class="w-5 h-5 text-amber-400"></i>
-          <h3 class="text-base font-bold">Fuentes de Datos (Google Sheets & CSV)</h3>
+          <h3 class="text-base font-bold">Fuentes de Datos (Google Sheets &amp; CSV)</h3>
         </div>
         <button onclick="toggleConfigModal()" class="text-slate-400 hover:text-white cursor-pointer">
           <i data-lucide="x" class="w-5 h-5"></i>
@@ -596,6 +596,21 @@
       }, 3500);
     }
 
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function formatCurrency(val) {
+      const num = Number(val) || 0;
+      return 'S/ ' + num.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
     function normalizeDNI(val) {
       if (val === null || val === undefined) return '';
       let str = String(val).trim().replace(/\.0+$/, '').replace(/\D/g, '');
@@ -622,9 +637,33 @@
     function parseAmount(val) {
       if (typeof val === 'number') return isNaN(val) ? 0 : val;
       if (!val) return 0;
-      const cleaned = String(val).replace(/[^\d.,-]/g, '').replace(/,/g, '');
-      const num = parseFloat(cleaned);
+      let str = String(val).trim().replace(/[^\d.,-]/g, '');
+      if (!str) return 0;
+      // Manejar formato decimal con coma (ej: "279,59") vs miles con coma (ej: "1,250.50")
+      if (str.includes(',') && str.includes('.')) {
+        if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+          str = str.replace(/\./g, '').replace(',', '.');
+        } else {
+          str = str.replace(/,/g, '');
+        }
+      } else if (str.includes(',')) {
+        str = str.replace(',', '.');
+      }
+      const num = parseFloat(str);
       return isNaN(num) ? 0 : num;
+    }
+
+    function getFieldCI(row, candidates) {
+      if (!row) return '';
+      const keys = Object.keys(row);
+      for (const cand of candidates) {
+        const target = cand.toLowerCase().trim();
+        const found = keys.find(k => k.toLowerCase().trim() === target);
+        if (found !== undefined && row[found] !== undefined && row[found] !== null) {
+          return String(row[found]).trim();
+        }
+      }
+      return '';
     }
 
     // Fetch con timeout estricto para evitar bloqueos infinitos
@@ -793,7 +832,7 @@
               <td colspan="11" class="py-10 px-4 text-center">
                 <div class="max-w-md mx-auto space-y-3">
                   <p class="text-sm font-bold text-red-700">No se pudieron descargar los Google Sheets automáticamente</p>
-                  <p class="text-xs text-slate-500">${err.message}</p>
+                  <p class="text-xs text-slate-500">${escapeHtml(err.message)}</p>
                   <div class="flex items-center justify-center gap-2 pt-1">
                     <button onclick="fetchAllData(true)" class="px-3.5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-500 cursor-pointer">
                       Reintentar conexión
@@ -816,7 +855,752 @@
     }
 
     function buildPurchaseDate(row) {
-// ... existing code ... -->
+      const anioRaw = getFieldCI(row, ['ANIO', 'AÑO', 'YEAR']) || '2026';
+      const mesRaw = getFieldCI(row, ['Mes', 'MES', 'MONTH']).toLowerCase();
+      const diaRaw = getFieldCI(row, ['DIA', 'DÍA', 'DAY']);
+      const fechaDirecta = getFieldCI(row, ['FECHA', 'FECHA_COMPRA', 'DATE']);
+
+      if (anioRaw && diaRaw) {
+        const m = MONTH_MAP[mesRaw] || '12';
+        const d = String(parseInt(diaRaw, 10) || 1).padStart(2, '0');
+        const y = String(anioRaw).trim();
+        return {
+          iso: `${y}-${m}-${d}`,
+          display: `${d}/${m}/${y}`,
+          isDecember: m === '12',
+          sortNum: Number(`${y}${m}${d}`)
+        };
+      }
+
+      if (fechaDirecta) {
+        const clean = fechaDirecta.split(' ')[0];
+        if (clean.includes('-')) {
+          const parts = clean.split('-');
+          if (parts[0].length === 4) {
+            const [y, m, d] = parts;
+            return {
+              iso: `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`,
+              display: `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`,
+              isDecember: m.padStart(2, '0') === '12',
+              sortNum: Number(`${y}${m.padStart(2, '0')}${d.padStart(2, '0')}`)
+            };
+          }
+        } else if (clean.includes('/')) {
+          const parts = clean.split('/');
+          if (parts.length === 3) {
+            const [d, m, y] = parts;
+            return {
+              iso: `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`,
+              display: `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`,
+              isDecember: m.padStart(2, '0') === '12',
+              sortNum: Number(`${y}${m.padStart(2, '0')}${d.padStart(2, '0')}`)
+            };
+          }
+        }
+      }
+
+      return {
+        iso: '2026-12-01',
+        display: '01/12/2026',
+        isDecember: true,
+        sortNum: 20261201
+      };
+    }
+
+    // Motor Principal de Cruce y Consolidación (Regla: 1ra Compra >= S/ 250)
+    function processAndMergeData() {
+      // 1. Indexar registros de Landing por DNI, Correo y Nombre normalizado
+      const landingRecords = [];
+      const byDni = new Map();
+      const byEmail = new Map();
+      const byName = new Map();
+
+      state.rawLanding.forEach((row, idx) => {
+        const dni = normalizeDNI(getFieldCI(row, ['DNI', 'DOCUMENTO', 'NRO_DOC']));
+        const emailRaw = getFieldCI(row, ['Correo', 'CORREO', 'EMAIL', 'E-MAIL']);
+        const email = normalizeEmail(emailRaw);
+        const nombre = getFieldCI(row, ['Nombre', 'NOMBRE', 'FIRST_NAME']);
+        const apellidos = getFieldCI(row, ['Apellidos', 'APELLIDOS', 'LAST_NAME']);
+        let fullName = `${nombre} ${apellidos}`.trim();
+        // Evitar duplicar apellidos si el campo Nombre ya los incluye
+        if (nombre && apellidos && nombre.toLowerCase().endsWith(apellidos.toLowerCase())) {
+          fullName = nombre.trim();
+        }
+        const normName = normalizeName(fullName);
+
+        if (!dni && !email && !normName) return;
+
+        // Deduplicar landing por correo o DNI
+        const existing = (dni && byDni.get(dni)) || (email && byEmail.get(email));
+        if (existing) {
+          if (!existing.dni && dni) {
+            existing.dni = dni;
+            byDni.set(dni, existing);
+          }
+          if (!existing.fullName && fullName) {
+            existing.fullName = fullName;
+          }
+          return;
+        }
+
+        const rec = {
+          id: `L_${idx}`,
+          dni,
+          email,
+          emailRaw: emailRaw || email,
+          fullName: fullName || 'Sin nombre registrado',
+          normName,
+          matched: false
+        };
+
+        landingRecords.push(rec);
+        if (dni) byDni.set(dni, rec);
+        if (email) byEmail.set(email, rec);
+        if (normName && normName.length > 4) byName.set(normName, rec);
+      });
+
+      // 2. Normalizar compras de Diciembre preservando orden de fila
+      const decemberTx = [];
+      state.rawCompras.forEach((row, idx) => {
+        const dateInfo = buildPurchaseDate(row);
+        if (!dateInfo.isDecember) return;
+
+        const amount = parseAmount(getFieldCI(row, ['MONTO_COMPRA', 'MONTO', 'IMPORTE', 'TOTAL']));
+        const emailRaw = getFieldCI(row, ['CORREO', 'Correo', 'EMAIL']);
+        const email = normalizeEmail(emailRaw);
+        const dni = normalizeDNI(getFieldCI(row, ['DNI', 'DOCUMENTO']));
+        const nombre = getFieldCI(row, ['NOMBRE', 'Nombre', 'CLIENTE', 'NOMBRE_COMPLETO']);
+        const normName = normalizeName(nombre);
+        const store = getFieldCI(row, ['TIENDA', 'TIENDA_TT', 'COMERCIO']) || 'Sin tienda';
+        const channel = getFieldCI(row, ['CANAL', 'CHANNEL']) || 'Sin canal';
+        const loanStatus = getFieldCI(row, ['ESTADO_PRESTAMO', 'ESTADO', 'STATUS']) || 'Sin estado';
+
+        const personKey = dni || email || normName || `ROW_${idx}`;
+
+        decemberTx.push({
+          rowIndex: idx,
+          personKey,
+          dni,
+          email,
+          emailRaw: emailRaw || email,
+          nombre,
+          normName,
+          amount,
+          dateIso: dateInfo.iso,
+          dateDisplay: dateInfo.display,
+          sortNum: dateInfo.sortNum,
+          store,
+          channel,
+          loanStatus
+        });
+      });
+
+      state.allDecemberTransactions = decemberTx;
+
+      // Ordenar cronológicamente para identificar con precisión la PRIMERA compra de cada persona
+      const sortedTx = [...decemberTx].sort((a, b) => {
+        if (a.sortNum !== b.sortNum) return a.sortNum - b.sortNum;
+        return a.rowIndex - b.rowIndex;
+      });
+
+      const buyersMap = new Map();
+      sortedTx.forEach(tx => {
+        if (!buyersMap.has(tx.personKey)) {
+          buyersMap.set(tx.personKey, {
+            personKey: tx.personKey,
+            dni: tx.dni,
+            email: tx.email,
+            emailRaw: tx.emailRaw,
+            nombre: tx.nombre,
+            normName: tx.normName,
+            firstAmount: tx.amount,
+            firstDateIso: tx.dateIso,
+            firstDateDisplay: tx.dateDisplay,
+            firstStore: tx.store,
+            firstChannel: tx.channel,
+            firstLoanStatus: tx.loanStatus,
+            totalAmount: tx.amount,
+            purchaseCount: 1,
+            allLoanStatuses: new Set([tx.loanStatus]),
+            allChannels: new Set([tx.channel])
+          });
+        } else {
+          const b = buyersMap.get(tx.personKey);
+          b.totalAmount += tx.amount;
+          b.purchaseCount += 1;
+          b.allLoanStatuses.add(tx.loanStatus);
+          b.allChannels.add(tx.channel);
+          if (!b.dni && tx.dni) b.dni = tx.dni;
+          if (!b.nombre && tx.nombre) {
+            b.nombre = tx.nombre;
+            b.normName = tx.normName;
+          }
+        }
+      });
+
+      // 3. Cruzar compradores únicos contra Landing (Prioridad: DNI -> Correo -> Nombre)
+      const consolidated = [];
+      let matchedCount = 0;
+
+      buyersMap.forEach(buyer => {
+        let landingMatch = null;
+        let matchMethod = '';
+
+        if (buyer.dni && byDni.has(buyer.dni)) {
+          landingMatch = byDni.get(buyer.dni);
+          matchMethod = 'DNI';
+        } else if (buyer.email && byEmail.has(buyer.email)) {
+          landingMatch = byEmail.get(buyer.email);
+          matchMethod = 'Correo';
+        } else if (buyer.normName && byName.has(buyer.normName)) {
+          landingMatch = byName.get(buyer.normName);
+          matchMethod = 'Nombre';
+        }
+
+        const isRegistered = Boolean(landingMatch);
+        if (landingMatch) {
+          landingMatch.matched = true;
+          matchedCount += 1;
+        }
+
+        const isEligible = buyer.firstAmount >= 250;
+        let segment = 'UNDER_250';
+        if (isEligible && isRegistered) {
+          segment = 'QUALIFIED_REGISTERED';
+        } else if (isEligible && !isRegistered) {
+          segment = 'QUALIFIED_UNREGISTERED';
+        }
+
+        consolidated.push({
+          segment,
+          isBuyer: true,
+          isEligible,
+          isRegistered,
+          matchMethod,
+          dni: buyer.dni || (landingMatch ? landingMatch.dni : '') || '-',
+          fullName: (landingMatch && landingMatch.fullName !== 'Sin nombre registrado' ? landingMatch.fullName : '') || buyer.nombre || 'Comprador sin nombre',
+          email: buyer.emailRaw || (landingMatch ? landingMatch.emailRaw : '') || '-',
+          firstAmount: buyer.firstAmount,
+          firstDateIso: buyer.firstDateIso,
+          firstDateDisplay: buyer.firstDateDisplay,
+          totalAmount: buyer.totalAmount,
+          purchaseCount: buyer.purchaseCount,
+          store: buyer.firstStore,
+          channel: buyer.firstChannel,
+          loanStatus: buyer.firstLoanStatus
+        });
+      });
+
+      // 4. Agregar contactos que solo se registraron en Landing (Sin Compra)
+      landingRecords.forEach(rec => {
+        if (!rec.matched) {
+          consolidated.push({
+            segment: 'ONLY_LANDING',
+            isBuyer: false,
+            isEligible: false,
+            isRegistered: true,
+            matchMethod: '-',
+            dni: rec.dni || '-',
+            fullName: rec.fullName || 'Sin nombre registrado',
+            email: rec.emailRaw || '-',
+            firstAmount: 0,
+            firstDateIso: '',
+            firstDateDisplay: '-',
+            totalAmount: 0,
+            purchaseCount: 0,
+            store: '-',
+            channel: '-',
+            loanStatus: '-'
+          });
+        }
+      });
+
+      state.consolidatedContacts = consolidated;
+
+      populateDynamicFilters();
+      updateDashboardMetrics(landingRecords.length, matchedCount);
+      updateCharts();
+      applyFilters();
+    }
+
+    function populateDynamicFilters() {
+      const loanSelect = document.getElementById('filter-loan-status');
+      const channelSelect = document.getElementById('filter-channel');
+      if (!loanSelect || !channelSelect) return;
+
+      const prevLoan = loanSelect.value;
+      const prevChannel = channelSelect.value;
+
+      const loanSet = new Set();
+      const channelSet = new Set();
+
+      state.consolidatedContacts.forEach(c => {
+        if (c.isBuyer) {
+          if (c.loanStatus && c.loanStatus !== '-') loanSet.add(c.loanStatus);
+          if (c.channel && c.channel !== '-') channelSet.add(c.channel);
+        }
+      });
+
+      loanSelect.innerHTML = '<option value="ALL">Todos los Estados</option>';
+      Array.from(loanSet).sort().forEach(st => {
+        const opt = document.createElement('option');
+        opt.value = st;
+        opt.textContent = st;
+        loanSelect.appendChild(opt);
+      });
+      if (Array.from(loanSet).includes(prevLoan)) loanSelect.value = prevLoan;
+
+      channelSelect.innerHTML = '<option value="ALL">Todos los Canales</option>';
+      Array.from(channelSet).sort().forEach(ch => {
+        const opt = document.createElement('option');
+        opt.value = ch;
+        opt.textContent = ch;
+        channelSelect.appendChild(opt);
+      });
+      if (Array.from(channelSet).includes(prevChannel)) channelSelect.value = prevChannel;
+    }
+
+    function updateDashboardMetrics(totalLandingUnique, matchedCount) {
+      const buyers = state.consolidatedContacts.filter(c => c.isBuyer);
+      const eligible = buyers.filter(c => c.isEligible);
+      const qualifiedReg = eligible.filter(c => c.isRegistered);
+      const qualifiedUnreg = eligible.filter(c => !c.isRegistered);
+      const onlyLanding = state.consolidatedContacts.filter(c => c.segment === 'ONLY_LANDING');
+
+      // KPIs Principales (5 Tarjetas)
+      document.getElementById('kpi-total-buyers').textContent = buyers.length.toLocaleString('es-PE');
+      document.getElementById('kpi-eligible-all').textContent = eligible.length.toLocaleString('es-PE');
+      document.getElementById('kpi-qualified-reg').textContent = qualifiedReg.length.toLocaleString('es-PE');
+      document.getElementById('kpi-qualified-unreg').textContent = qualifiedUnreg.length.toLocaleString('es-PE');
+      document.getElementById('kpi-only-landing').textContent = onlyLanding.length.toLocaleString('es-PE');
+      document.getElementById('kpi-total-landing').textContent = totalLandingUnique.toLocaleString('es-PE');
+
+      // Resumen Ejecutivo Superior
+      const sumFirstPurchases = buyers.reduce((acc, b) => acc + b.firstAmount, 0);
+      const avgFirstTicket = buyers.length > 0 ? sumFirstPurchases / buyers.length : 0;
+
+      const sumAllPurchases = state.allDecemberTransactions.reduce((acc, tx) => acc + tx.amount, 0);
+      const avgAllTicket = state.allDecemberTransactions.length > 0 ? sumAllPurchases / state.allDecemberTransactions.length : 0;
+
+      document.getElementById('exec-avg-first-ticket').textContent = formatCurrency(avgFirstTicket);
+      document.getElementById('exec-avg-all-ticket').textContent = formatCurrency(avgAllTicket);
+      document.getElementById('exec-total-volume').textContent = formatCurrency(sumFirstPurchases);
+
+      const convRate = eligible.length > 0 ? (qualifiedReg.length / eligible.length) * 100 : 0;
+      document.getElementById('exec-conv-rate').textContent = `${convRate.toFixed(1)}%`;
+
+      // Mix Canal (1ra Compra)
+      const channelCounts = {};
+      buyers.forEach(b => {
+        const ch = b.channel || 'Otro';
+        channelCounts[ch] = (channelCounts[ch] || 0) + 1;
+      });
+      const channelParts = Object.entries(channelCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([ch, cnt]) => `${ch} ${buyers.length ? Math.round((cnt / buyers.length) * 100) : 0}%`);
+      document.getElementById('exec-channel-mix').textContent = channelParts.length ? channelParts.join(' | ') : 'Sin datos';
+
+      // Top 3 Tiendas con Mayor Venta (sobre todas las compras de diciembre)
+      const storeMap = new Map();
+      state.allDecemberTransactions.forEach(tx => {
+        const s = tx.store || 'Sin tienda';
+        if (!storeMap.has(s)) {
+          storeMap.set(s, { name: s, total: 0, count: 0 });
+        }
+        const entry = storeMap.get(s);
+        entry.total += tx.amount;
+        entry.count += 1;
+      });
+
+      const top3Stores = Array.from(storeMap.values())
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 3);
+
+      const topStoresContainer = document.getElementById('exec-top-stores');
+      if (top3Stores.length === 0) {
+        topStoresContainer.innerHTML = '<div class="text-slate-400 italic">Sin ventas registradas</div>';
+      } else {
+        const medals = ['🥇', '🥈', '🥉'];
+        topStoresContainer.innerHTML = top3Stores.map((st, idx) => `
+          <div class="flex items-center justify-between py-1 border-b border-slate-100 last:border-b-0">
+            <div class="flex items-center gap-1.5 truncate pr-2">
+              <span>${medals[idx] || '•'}</span>
+              <span class="font-semibold text-slate-800 truncate" title="${escapeHtml(st.name)}">${escapeHtml(st.name)}</span>
+              <span class="text-[10px] text-slate-400">(${st.count})</span>
+            </div>
+            <span class="font-bold text-slate-900 shrink-0">${formatCurrency(st.total)}</span>
+          </div>
+        `).join('');
+      }
+
+      const matchBadge = document.getElementById('match-stats-badge');
+      if (matchBadge) {
+        matchBadge.textContent = `${matchedCount} cruces confirmados`;
+      }
+    }
+
+    function updateCharts() {
+      const buyers = state.consolidatedContacts.filter(c => c.isBuyer);
+      const qualifiedReg = buyers.filter(c => c.isEligible && c.isRegistered).length;
+      const qualifiedUnreg = buyers.filter(c => c.isEligible && !c.isRegistered).length;
+      const under250 = buyers.filter(c => !c.isEligible).length;
+      const onlyLanding = state.consolidatedContacts.filter(c => c.segment === 'ONLY_LANDING').length;
+
+      // Gráfico 1: Dona de Distribución
+      const ctxSeg = document.getElementById('chartSegments');
+      if (ctxSeg) {
+        if (state.charts.segments) state.charts.segments.destroy();
+        state.charts.segments = new Chart(ctxSeg, {
+          type: 'doughnut',
+          data: {
+            labels: [
+              '≥ S/ 250 y Registrados',
+              '≥ S/ 250 Sin Registro',
+              '1ra Compra < S/ 250',
+              'Solo Landing (Sin Compra)'
+            ],
+            datasets: [{
+              data: [qualifiedReg, qualifiedUnreg, under250, onlyLanding],
+              backgroundColor: ['#10B981', '#F59E0B', '#94A3B8', '#3B82F6'],
+              borderWidth: 2,
+              borderColor: '#FFFFFF'
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '62%',
+            plugins: {
+              legend: {
+                position: 'bottom',
+                labels: {
+                  boxWidth: 11,
+                  padding: 12,
+                  font: { size: 11, family: 'Inter' }
+                }
+              }
+            }
+          }
+        });
+      }
+
+      // Gráfico 2: Evolución Diaria de Primeras Compras
+      const dailyMap = new Map();
+      buyers.forEach(b => {
+        if (!b.firstDateIso) return;
+        if (!dailyMap.has(b.firstDateIso)) {
+          dailyMap.set(b.firstDateIso, {
+            dateDisplay: b.firstDateDisplay.slice(0, 5),
+            count: 0,
+            amount: 0
+          });
+        }
+        const d = dailyMap.get(b.firstDateIso);
+        d.count += 1;
+        d.amount += b.firstAmount;
+      });
+
+      const sortedDays = Array.from(dailyMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      const labels = sortedDays.map(([, v]) => v.dateDisplay);
+      const counts = sortedDays.map(([, v]) => v.count);
+      const amounts = sortedDays.map(([, v]) => Math.round(v.amount));
+
+      const ctxTime = document.getElementById('chartTimeline');
+      if (ctxTime) {
+        if (state.charts.timeline) state.charts.timeline.destroy();
+        state.charts.timeline = new Chart(ctxTime, {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              {
+                label: 'Nuevos Compradores',
+                data: counts,
+                backgroundColor: 'rgba(185, 28, 28, 0.85)',
+                borderRadius: 6,
+                yAxisID: 'y'
+              },
+              {
+                label: 'Monto 1ra Compra (S/)',
+                data: amounts,
+                type: 'line',
+                borderColor: '#D97706',
+                backgroundColor: 'rgba(217, 119, 6, 0.15)',
+                tension: 0.3,
+                fill: false,
+                yAxisID: 'y1'
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+              legend: {
+                position: 'top',
+                labels: { boxWidth: 11, font: { size: 11, family: 'Inter' } }
+              }
+            },
+            scales: {
+              y: {
+                type: 'linear',
+                position: 'left',
+                beginAtZero: true,
+                ticks: { font: { size: 10 } },
+                grid: { color: '#F1F5F9' }
+              },
+              y1: {
+                type: 'linear',
+                position: 'right',
+                beginAtZero: true,
+                ticks: { font: { size: 10 } },
+                grid: { drawOnChartArea: false }
+              },
+              x: {
+                ticks: { font: { size: 10 } },
+                grid: { display: false }
+              }
+            }
+          }
+        });
+      }
+    }
+
+    function selectSegmentFilter(segmentValue) {
+      const sel = document.getElementById('filter-segment');
+      if (sel) {
+        sel.value = segmentValue;
+        applyFilters();
+      }
+    }
+
+    function highlightActiveKpiCard(seg) {
+      const map = {
+        'ALL_BUYERS': 'card-kpi-1',
+        'ELIGIBLE_ALL': 'card-kpi-2',
+        'QUALIFIED_REGISTERED': 'card-kpi-3',
+        'QUALIFIED_UNREGISTERED': 'card-kpi-4',
+        'ONLY_LANDING': 'card-kpi-5'
+      };
+      Object.values(map).forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.remove('ring-2', 'ring-red-600', 'kpi-active');
+      });
+      if (map[seg]) {
+        const activeEl = document.getElementById(map[seg]);
+        if (activeEl) activeEl.classList.add('ring-2', 'ring-red-600', 'kpi-active');
+      }
+    }
+
+    function applyFilters() {
+      const segment = document.getElementById('filter-segment').value;
+      const loanStatus = document.getElementById('filter-loan-status').value;
+      const channel = document.getElementById('filter-channel').value;
+      const dateFrom = document.getElementById('filter-date-from').value;
+      const dateTo = document.getElementById('filter-date-to').value;
+      const search = document.getElementById('filter-search').value.trim().toLowerCase();
+
+      highlightActiveKpiCard(segment);
+
+      let result = state.consolidatedContacts.filter(item => {
+        // 1. Filtro Segmento
+        if (segment === 'ALL_BUYERS' && !item.isBuyer) return false;
+        if (segment === 'ELIGIBLE_ALL' && !item.isEligible) return false;
+        if (segment === 'QUALIFIED_REGISTERED' && item.segment !== 'QUALIFIED_REGISTERED') return false;
+        if (segment === 'QUALIFIED_UNREGISTERED' && item.segment !== 'QUALIFIED_UNREGISTERED') return false;
+        if (segment === 'ONLY_LANDING' && item.segment !== 'ONLY_LANDING') return false;
+        if (segment === 'UNDER_250' && item.segment !== 'UNDER_250') return false;
+
+        // 2. Filtro ESTADO_PRESTAMO
+        if (loanStatus !== 'ALL' && item.loanStatus !== loanStatus) return false;
+
+        // 3. Filtro CANAL
+        if (channel !== 'ALL' && item.channel !== channel) return false;
+
+        // 4. Rango de Fechas (1ra Compra)
+        if (dateFrom) {
+          if (!item.firstDateIso || item.firstDateIso < dateFrom) return false;
+        }
+        if (dateTo) {
+          if (!item.firstDateIso || item.firstDateIso > dateTo) return false;
+        }
+
+        // 5. Búsqueda libre
+        if (search) {
+          const hay = `${item.dni} ${item.fullName} ${item.email} ${item.store} ${item.channel} ${item.loanStatus}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+
+        return true;
+      });
+
+      // Ordenamiento
+      result.sort((a, b) => {
+        let valA = a[state.sortBy];
+        let valB = b[state.sortBy];
+        if (typeof valA === 'string') {
+          return state.sortDir === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
+        }
+        return state.sortDir === 'asc' ? (valA - valB) : (valB - valA);
+      });
+
+      state.filteredContacts = result;
+      state.currentPage = 1;
+      renderTable();
+    }
+
+    function toggleSort(field) {
+      if (state.sortBy === field) {
+        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortBy = field;
+        state.sortDir = 'desc';
+      }
+      applyFilters();
+    }
+
+    function resetFilters() {
+      document.getElementById('filter-segment').value = 'ALL';
+      document.getElementById('filter-loan-status').value = 'ALL';
+      document.getElementById('filter-channel').value = 'ALL';
+      document.getElementById('filter-date-from').value = '';
+      document.getElementById('filter-date-to').value = '';
+      document.getElementById('filter-search').value = '';
+      applyFilters();
+    }
+
+    function changePage(delta) {
+      const totalPages = Math.max(1, Math.ceil(state.filteredContacts.length / state.pageSize));
+      const next = state.currentPage + delta;
+      if (next >= 1 && next <= totalPages) {
+        state.currentPage = next;
+        renderTable();
+      }
+    }
+
+    function getSegmentBadge(segment) {
+      switch (segment) {
+        case 'QUALIFIED_REGISTERED':
+          return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">≥ S/ 250 y Registrado</span>';
+        case 'QUALIFIED_UNREGISTERED':
+          return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">≥ S/ 250 Sin Registro</span>';
+        case 'ONLY_LANDING':
+          return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800">Solo Landing</span>';
+        default:
+          return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600">1ra Compra &lt; S/ 250</span>';
+      }
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('table-body');
+      const total = state.filteredContacts.length;
+      const totalPages = Math.max(1, Math.ceil(total / state.pageSize));
+      const startIdx = (state.currentPage - 1) * state.pageSize;
+      const endIdx = Math.min(startIdx + state.pageSize, total);
+      const slice = state.filteredContacts.slice(startIdx, endIdx);
+
+      document.getElementById('filtered-count-badge').textContent = `${total.toLocaleString('es-PE')} registros`;
+      document.getElementById('page-start').textContent = total === 0 ? 0 : startIdx + 1;
+      document.getElementById('page-end').textContent = endIdx;
+      document.getElementById('page-total').textContent = total.toLocaleString('es-PE');
+      document.getElementById('page-indicator').textContent = `Página ${state.currentPage} de ${totalPages}`;
+      document.getElementById('btn-prev-page').disabled = state.currentPage <= 1;
+      document.getElementById('btn-next-page').disabled = state.currentPage >= totalPages;
+
+      if (slice.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="11" class="py-10 text-center text-slate-400">
+              No se encontraron contactos con los filtros aplicados.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tbody.innerHTML = slice.map(item => `
+        <tr class="hover:bg-slate-50/90 transition-colors">
+          <td class="py-3 px-3.5 whitespace-nowrap">${getSegmentBadge(item.segment)}</td>
+          <td class="py-3 px-3.5 font-mono text-slate-700 whitespace-nowrap">${escapeHtml(item.dni)}</td>
+          <td class="py-3 px-3.5 font-medium text-slate-900 max-w-[200px] truncate" title="${escapeHtml(item.fullName)}">${escapeHtml(item.fullName)}</td>
+          <td class="py-3 px-3.5 text-slate-600 max-w-[210px] truncate" title="${escapeHtml(item.email)}">${escapeHtml(item.email)}</td>
+          <td class="py-3 px-3.5 text-right font-bold whitespace-nowrap ${item.isEligible ? 'text-emerald-700' : 'text-slate-700'}">
+            ${item.isBuyer ? formatCurrency(item.firstAmount) : '-'}
+          </td>
+          <td class="py-3 px-3.5 text-slate-600 whitespace-nowrap">${escapeHtml(item.firstDateDisplay)}</td>
+          <td class="py-3 px-3.5 text-right text-slate-600 whitespace-nowrap">
+            ${item.isBuyer ? `${formatCurrency(item.totalAmount)} <span class="text-[10px] text-slate-400">(${item.purchaseCount})</span>` : '-'}
+          </td>
+          <td class="py-3 px-3.5 text-slate-700 max-w-[160px] truncate" title="${escapeHtml(item.store)}">${escapeHtml(item.store)}</td>
+          <td class="py-3 px-3.5 whitespace-nowrap">
+            ${item.channel !== '-' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-700">${escapeHtml(item.channel)}</span>` : '-'}
+          </td>
+          <td class="py-3 px-3.5 whitespace-nowrap">
+            ${item.loanStatus !== '-' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-semibold ${item.loanStatus === 'ACTIVO' ? 'bg-indigo-50 text-indigo-700' : 'bg-teal-50 text-teal-700'}">${escapeHtml(item.loanStatus)}</span>` : '-'}
+          </td>
+          <td class="py-3 px-3.5 text-center whitespace-nowrap">
+            ${item.isRegistered
+              ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Sí ${item.matchMethod && item.matchMethod !== '-' ? `(${item.matchMethod})` : ''}</span>`
+              : '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500">No</span>'
+            }
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function exportFilteredCSV() {
+      if (!state.filteredContacts || state.filteredContacts.length === 0) {
+        showToast('No hay registros visibles para exportar', 'error');
+        return;
+      }
+
+      const segmentLabels = {
+        'QUALIFIED_REGISTERED': '1ra Compra >= 250 y Registrado',
+        'QUALIFIED_UNREGISTERED': '1ra Compra >= 250 Sin Registro',
+        'ONLY_LANDING': 'Solo Landing (Sin Compra)',
+        'UNDER_250': '1ra Compra < 250'
+      };
+
+      const rows = state.filteredContacts.map(item => ({
+        'Segmento': segmentLabels[item.segment] || item.segment,
+        'DNI': item.dni,
+        'Nombre Completo': item.fullName,
+        'Correo': item.email,
+        'Monto 1ra Compra (S/)': item.isBuyer ? item.firstAmount.toFixed(2) : '0.00',
+        'Fecha 1ra Compra': item.firstDateDisplay,
+        'Monto Acumulado Diciembre (S/)': item.isBuyer ? item.totalAmount.toFixed(2) : '0.00',
+        'Cantidad Compras Dic': item.purchaseCount,
+        'Tienda 1ra Compra': item.store,
+        'Canal': item.channel,
+        'Estado Prestamo': item.loanStatus,
+        'Registrado en Landing': item.isRegistered ? 'SI' : 'NO',
+        'Metodo Cruce': item.matchMethod
+      }));
+
+      const csv = Papa.unparse(rows, { delimiter: ';' });
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const today = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.setAttribute('download', `Powernoel_Base_Filtrada_${today}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      showToast(`Exportados ${rows.length} registros a CSV/Excel`, 'success');
+    }
+
+    function toggleConfigModal() {
+      const modal = document.getElementById('config-modal');
+      if (modal) {
+        modal.classList.toggle('hidden');
+      }
+    }
+
     function saveAndReloadUrls() {
       const newCompras = document.getElementById('input-url-compras').value.trim();
       const newLanding = document.getElementById('input-url-landing').value.trim();
@@ -834,7 +1618,32 @@
     }
 
     function handleManualUpload() {
-// ... existing code ... -->
+      const fileCompras = document.getElementById('file-compras').files[0];
+      const fileLanding = document.getElementById('file-landing').files[0];
+
+      if (!fileCompras && !fileLanding) return;
+
+      const parseFile = (file) => new Promise((resolve, reject) => {
+        Papa.parse(file, {
+          header: true,
+          skipEmptyLines: true,
+          complete: (res) => resolve(res.data),
+          error: (err) => reject(err)
+        });
+      });
+
+      Promise.all([
+        fileCompras ? parseFile(fileCompras) : Promise.resolve(state.rawCompras),
+        fileLanding ? parseFile(fileLanding) : Promise.resolve(state.rawLanding)
+      ]).then(([cData, lData]) => {
+        state.rawCompras = cData;
+        state.rawLanding = lData;
+        processAndMergeData();
+        document.getElementById('status-dot').className = 'w-2 h-2 rounded-full bg-emerald-400';
+        document.getElementById('status-text').textContent = 'CSV Local Cargado';
+        document.getElementById('last-sync-time').textContent = 'Archivo local';
+        toggleConfigModal();
+        showToast('Archivos CSV cargados correctamente', 'success');
       }).catch(() => {
         showToast('Error al leer los archivos CSV locales', 'error');
       });
