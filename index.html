@@ -538,8 +538,9 @@
   <!-- Lógica de Negocio, Cruce de Datos y Visualización -->
   <script>
     // URLs Públicas Oficiales incrustadas directamente (sin localStorage para compatibilidad universal)
-    const COMPRAS_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTJCTDS49ru0qZEp7iJwsmYfBdCbNdY0_dfvx_ql_4FYbPlff5V6kem0J94oR-LN1D7ti1BDtT9zG6B/pub?gid=0&single=true&output=csv";
-    const LANDING_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vToviP6IaonDmPin94gp4EKFZWelE8AtJuicLiISl6t1uZ-jZzF5rW3PuUQZb6sUtmKkpeG_aiI0BJQ/pub?gid=0&single=true&output=csv";
+    const COMPRAS_URL = "https://docs.google.com/spreadsheets/d/1Yh1A4bPghqsHs3JMw1VY-crmjnU3VswA-6yONQv50H0/export?format=csv&gid=326051890";
+    const LANDING_URL = "https://docs.google.com/spreadsheets/d/1Yh1A4bPghqsHs3JMw1VY-crmjnU3VswA-6yONQv50H0/export?format=csv&gid=0";
+    const REFRESH_INTERVAL_MS = 5 * 60 * 1000; // actualización automática cada 5 minutos
 
     // Mapa de meses para construir fecha cronológica
     const MONTH_MAP = {
@@ -562,6 +563,7 @@
       comprasUrl: COMPRAS_URL,
       landingUrl: LANDING_URL,
       isLoading: false,
+      lastSyncAt: null,
       rawCompras: [],
       rawLanding: [],
       allDecemberTransactions: [],
@@ -784,7 +786,27 @@
     }
 
     // Sincronizar ambas hojas de Google Sheets
-    async function fetchAllData(isManualTrigger = false) {
+    function formatSyncTime(date) {
+      const hora = date.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const hoy = new Date();
+      const mismoDia = date.toDateString() === hoy.toDateString();
+      return mismoDia ? `Hoy, ${hora}` : `${date.toLocaleDateString('es-PE')}, ${hora}`;
+    }
+
+    // Actualización automática periódica (cada 5 min) y al volver a la pestaña
+    function startAutoRefresh() {
+      setInterval(() => {
+        if (!document.hidden) fetchAllData(false, true);
+      }, REFRESH_INTERVAL_MS);
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.lastSyncAt && Date.now() - state.lastSyncAt.getTime() >= REFRESH_INTERVAL_MS) {
+          fetchAllData(false, true);
+        }
+      });
+    }
+
+    async function fetchAllData(isManualTrigger = false, isAutoRefresh = false) {
       if (state.isLoading) return;
       state.isLoading = true;
 
@@ -796,34 +818,60 @@
 
       if (btnRefresh) btnRefresh.disabled = true;
       if (refreshIcon) refreshIcon.classList.add('animate-spin');
-      if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
-      if (statusText) statusText.textContent = 'Sincronizando...';
+      // En la actualización automática en segundo plano no se cambia el indicador
+      // para no parpadear; solo cambia si hay un error o al terminar con éxito.
+      if (!isAutoRefresh) {
+        if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
+        if (statusText) statusText.textContent = 'Sincronizando...';
+      }
 
       try {
-        const [comprasData, landingData] = await Promise.all([
+        // Cada fuente se consulta por separado: si una falla se conserva su última versión válida
+        const [comprasRes, landingRes] = await Promise.allSettled([
           loadCsvResilient(state.comprasUrl, 'Compras'),
           loadCsvResilient(state.landingUrl, 'Landing')
         ]);
 
-        state.rawCompras = comprasData;
-        state.rawLanding = landingData;
+        const fallidas = [];
+        if (comprasRes.status === 'fulfilled') state.rawCompras = comprasRes.value;
+        else { fallidas.push('Compras'); console.warn('Compras:', comprasRes.reason); }
+        if (landingRes.status === 'fulfilled') state.rawLanding = landingRes.value;
+        else { fallidas.push('Landing'); console.warn('Landing:', landingRes.reason); }
 
+        if (fallidas.length === 2) {
+          throw new Error(`No se pudo conectar con ${fallidas.join(' ni ')}. Verifica tu conexión o usa la carga manual en "Fuentes".`);
+        }
+
+        const prevPage = state.currentPage;
         processAndMergeData();
+        // Mantener la página de la tabla que estaba viendo el usuario
+        const totalPages = Math.max(1, Math.ceil(state.filteredContacts.length / state.pageSize));
+        if (prevPage > 1 && prevPage <= totalPages) {
+          state.currentPage = prevPage;
+          renderTable();
+        }
 
-        const now = new Date();
-        const timeStr = now.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        if (syncTimeEl) syncTimeEl.textContent = `Hoy, ${timeStr}`;
-        if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
-        if (statusText) statusText.textContent = 'Conectado en vivo';
-
-        if (isManualTrigger) {
-          showToast('Datos actualizados desde Google Sheets', 'success');
+        if (fallidas.length === 0) {
+          state.lastSyncAt = new Date();
+          if (syncTimeEl) syncTimeEl.textContent = formatSyncTime(state.lastSyncAt);
+          if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+          if (statusText) statusText.textContent = 'Conectado en vivo · cada 5 min';
+          if (isManualTrigger) showToast('Datos actualizados desde Google Sheets', 'success');
+        } else {
+          if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-500';
+          if (statusText) statusText.textContent = `Sin conexión con ${fallidas[0]} · se muestran sus últimos datos`;
+          if (syncTimeEl) {
+            syncTimeEl.textContent = state.lastSyncAt ? `${formatSyncTime(state.lastSyncAt)} (última completa)` : 'Parcial';
+          }
+          if (isManualTrigger) showToast(`No se pudo actualizar ${fallidas[0]}; se conservan sus últimos datos`, 'error');
         }
       } catch (err) {
         console.error('Error sincronizando Google Sheets:', err);
         if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-red-500';
         if (statusText) statusText.textContent = 'Error de conexión';
-        if (syncTimeEl) syncTimeEl.textContent = 'Sin conexión';
+        if (syncTimeEl) {
+          syncTimeEl.textContent = state.lastSyncAt ? `${formatSyncTime(state.lastSyncAt)} · sin conexión` : 'Sin conexión';
+        }
 
         const tbody = document.getElementById('table-body');
         if (tbody && state.consolidatedContacts.length === 0) {
@@ -846,7 +894,7 @@
             </tr>
           `;
         }
-        showToast(err.message, 'error');
+        if (!isAutoRefresh || !state.lastSyncAt) showToast(err.message, 'error');
       } finally {
         state.isLoading = false;
         if (btnRefresh) btnRefresh.disabled = false;
@@ -1660,6 +1708,7 @@
       if (inputLanding) inputLanding.value = state.landingUrl;
 
       fetchAllData(false);
+      startAutoRefresh();
     });
   </script>
 </body>
